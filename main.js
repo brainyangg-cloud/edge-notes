@@ -39,10 +39,12 @@ function log(...args) {
 process.on('uncaughtException', (e) => log('uncaughtException', e));
 process.on('unhandledRejection', (e) => log('unhandledRejection', e instanceof Error ? e : String(e)));
 
+// 只给自动测试用：虚拟屏幕下切换鼠标穿透会冒出假的“鼠标离开”，测试时关掉穿透
+const NO_CLICK_THROUGH = process.env.EDGE_NOTES_TEST === '1';
 const DEFAULT_SETTINGS = {
   dock: 'right', displayId: null, deckStyle: 'tabs', deckScale: 1, keepOpen: false,
   opacity: 0.82, hoverDelay: 150, leaveDelay: 600, theme: 'system', autostart: true,
-  defaultRemindMode: 'notify', welcomed: false, autoUpdate: true, noteFont: '', noteFontSize: 14,
+  defaultRemindMode: 'notify', welcomed: false, autoUpdate: true, noteFont: '', noteFontSize: 15, uiVersion: 2,
   stripPos: 0.38, edgeHot: false,
   shortcuts: { newNote: 'Ctrl+Alt+N', capture: 'Ctrl+Shift+Space', toggle: 'Ctrl+Alt+Space', all: 'Ctrl+Alt+A' }
 };
@@ -108,6 +110,8 @@ function localStamp(d = new Date()) { const p = (n) => String(n).padStart(2, '0'
 
 let settings = Object.assign({}, DEFAULT_SETTINGS, readJSON(SETTINGS_FILE, {}));
 settings.shortcuts = Object.assign({}, DEFAULT_SETTINGS.shortcuts, settings.shortcuts || {});
+// 1.1 新样式：老用户没改过的正文字号从 14 换成 15
+if (!(settings.uiVersion >= 2)) { if (Number(settings.noteFontSize) === 14) settings.noteFontSize = 15; settings.uiVersion = 2; }
 let notes = loadNotes();
 const firstRun = !Array.isArray(notes);
 if (firstRun) {
@@ -175,7 +179,7 @@ function createEdge() {
   edgeWin.setAlwaysOnTop(true, 'pop-up-menu');
   edgeWin.setVisibleOnAllWorkspaces(true);
   placeEdge();
-  edgeWin.setIgnoreMouseEvents(true, { forward: true });
+  if (!NO_CLICK_THROUGH) edgeWin.setIgnoreMouseEvents(true, { forward: true });
   edgeWin.loadFile(path.join(__dirname, 'renderer', 'edge.html'));
   edgeWin.once('ready-to-show', () => edgeWin.showInactive());
   edgeWin.on('blur', () => send(edgeWin, 'edge:blur'));
@@ -479,6 +483,7 @@ ipcMain.handle('init', () => ({
   version: app.getVersion()
 }));
 ipcMain.on('edge:ignore', (_e, ignore) => {
+  if (NO_CLICK_THROUGH) return;
   if (!edgeWin) return;
   if (ignore) edgeWin.setIgnoreMouseEvents(true, { forward: true });
   else edgeWin.setIgnoreMouseEvents(false);

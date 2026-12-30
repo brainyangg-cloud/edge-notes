@@ -63,24 +63,25 @@ fmtBar.addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   if (b.dataset.cmd) exec(b.dataset.cmd);
-  else if (b.dataset.pick) {
-    const r = b.getBoundingClientRect();
-    const isHl = b.dataset.pick === 'hl';
-    const list = isHl ? HL_COLORS : TEXT_COLORS;
-    showMenu(`<div class="swatches" style="flex-wrap:wrap;width:208px">${list.map(c =>
-      `<button class="sw" data-c="${c}" title="${c === 'transparent' ? '无' : c}" aria-label="${c === 'transparent' ? '无高亮' : c}" style="background:${c === 'transparent' ? 'linear-gradient(135deg,#fff 45%,#d13438 47%,#d13438 53%,#fff 55%)' : c};border:1px solid rgba(0,0,0,.15)"></button>`).join('')}</div>`,
-    settings.dock === 'left' ? r.left : r.right, r.bottom + 4);
-    menu.onmousedown = (ev) => ev.preventDefault();
-    menu.onclick = (ev) => {
-      const sw = ev.target.closest('[data-c]');
-      if (!sw) return;
-      hideMenu();
-      menu.onmousedown = null;
-      if (isHl) exec('hiliteColor', sw.dataset.c);
-      else { exec('foreColor', sw.dataset.c); b.querySelector('i').style.background = sw.dataset.c; }
-    };
-  }
+  else if (b.dataset.pick) openColorMenu(b, b.dataset.pick === 'hl');
 });
+// 文字颜色 / 高亮的色板（Aa 格式条和选中浮出的格式条共用）
+function openColorMenu(b, isHl) {
+  const r = b.getBoundingClientRect();
+  const list = isHl ? HL_COLORS : TEXT_COLORS;
+  showMenu(`<div class="swatches" style="flex-wrap:wrap;width:208px">${list.map(c =>
+    `<button class="sw" data-c="${c}" title="${c === 'transparent' ? '无' : c}" aria-label="${c === 'transparent' ? '无高亮' : c}" style="background:${c === 'transparent' ? 'linear-gradient(135deg,#fff 45%,#d13438 47%,#d13438 53%,#fff 55%)' : c};border:1px solid rgba(0,0,0,.15)"></button>`).join('')}</div>`,
+  settings.dock === 'left' ? r.left : r.right, r.bottom + 4);
+  menu.onmousedown = (ev) => ev.preventDefault();
+  menu.onclick = (ev) => {
+    const sw = ev.target.closest('[data-c]');
+    if (!sw) return;
+    hideMenu();
+    menu.onmousedown = null;
+    if (isHl) exec('hiliteColor', sw.dataset.c);
+    else { exec('foreColor', sw.dataset.c); document.querySelectorAll('.colbtn i, .scol i').forEach(i => { i.style.background = sw.dataset.c; }); }
+  };
+}
 fFont.addEventListener('change', () => { exec('fontName', fFont.value || (settings.noteFont || 'inherit')); });
 fSize.addEventListener('change', () => { if (fSize.value) applyFontSize(Number(fSize.value)); });
 
@@ -112,7 +113,7 @@ editor.addEventListener('keydown', (e) => {
 // default note font from settings
 function applyNoteFont() {
   editor.style.fontFamily = settings.noteFont || '';
-  editor.style.fontSize = (Number(settings.noteFontSize) || 14) + 'px';
+  editor.style.fontSize = (Number(settings.noteFontSize) || 15) + 'px';
 }
 window.api.on('settings:changed', applyNoteFont);
 setTimeout(applyNoteFont, 0);

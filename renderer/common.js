@@ -106,12 +106,102 @@
     return { at: d.getTime(), match };
   }
 
+  /**
+   * 提醒弹窗里直接打字：在 parseTime 基础上再认“每天 / 工作日 / 每周 / 每月”、“12月31日 / 12/31”、“3天后”。
+   * 返回 { at, repeat? } 或 null。
+   */
+  function parseWhen(text, now = new Date()) {
+    let t = String(text || '').trim().replace(/\s+/g, ' ');
+    if (!t) return null;
+    let repeat = null;
+    if (/每天|每日|天天/.test(t)) repeat = 'daily';
+    else if (/工作日|每个?工作日/.test(t)) repeat = 'weekdays';
+    else if (/每个?(周|星期|礼拜)/.test(t)) repeat = 'weekly';
+    else if (/每个?月/.test(t)) repeat = 'monthly';
+    let monthDay = 0;
+    const md = t.match(/每个?月\s*(\d{1,2})\s*[日号]/);
+    if (md) monthDay = parseInt(md[1], 10);
+    t = t.replace(/每个?工作日|工作日|每天|每日|天天|每个?月(?:\s*\d{1,2}\s*[日号])?/g, ' ').replace(/每个?(?:星期|礼拜|周)/g, '周').replace(/星期|礼拜/g, '周').trim();
+    if (repeat === 'monthly' || repeat === 'daily' || repeat === 'weekdays') {
+      // “每天 8 点”就是早上 8 点：按字面时间算，今天过了就从明天开始
+      const day0 = startOfDay(now);
+      if (repeat === 'monthly' && monthDay) day0.setDate(Math.min(monthDay, 28));
+      const r = parseTime(t || '9点', day0);
+      const d = new Date(r ? r.at : day0.setHours(9, 0, 0, 0));
+      if (!r && t) return null;
+      if (repeat === 'monthly') { while (d.getTime() <= now.getTime()) d.setMonth(d.getMonth() + 1); }
+      else while (d.getTime() <= now.getTime() || (repeat === 'weekdays' && (d.getDay() === 0 || d.getDay() === 6))) d.setDate(d.getDate() + 1);
+      return { at: d.getTime(), repeat };
+    }
+    const N = '(\\d{1,3}|[一二两三四五六七八九十]{1,3})';
+    let m = t.match(new RegExp(`${N}\\s*天(?:之)?后`));
+    if (m) { const d = new Date(now.getTime() + cnToNum(m[1]) * 86400000); const r = parseTime(t.replace(m[0], ''), startOfDay(d)); return { at: r ? r.at : d.getTime(), repeat }; }
+    // 具体日期：12月31日 / 12月31号 / 12/31
+    m = t.match(/(\d{1,2})\s*(?:月\s*(\d{1,2})\s*[日号]?|\/\s*(\d{1,2}))/);
+    if (m) {
+      const mon = parseInt(m[1], 10) - 1, day = parseInt(m[2] || m[3], 10);
+      if (mon < 0 || mon > 11 || day < 1 || day > 31) return null;
+      const base = new Date(now.getFullYear(), mon, day);
+      const rest = t.replace(m[0], ' ').replace(/周[一二三四五六日天]/, ' ');
+      const r = parseTime(rest, base);
+      const d = new Date(base);
+      if (r) d.setTime(r.at); else d.setHours(9, 0, 0, 0);
+      if (d.getTime() <= now.getTime()) d.setFullYear(d.getFullYear() + 1);
+      return { at: d.getTime(), repeat };
+    }
+    const r = parseTime(t, now);
+    if (!r) return null;
+    // 只写了时间、没被认出的多余文字太多：不算
+    const left = t.replace(r.match.replace(/ /g, ''), '').replace(r.match, '').replace(/[\s,，。、提醒我的在到时候开会]/g, '');
+    if (left.length > 6) return null;
+    return { at: r.at, repeat };
+  }
+  // 放回输入框里的写法（能被 parseWhen 再读回来）
+  function whenText(ms) {
+    const d = new Date(ms);
+    const days = Math.round((startOfDay(d) - startOfDay(new Date())) / 86400000);
+    if (days >= 0 && days < 7) return fmtTime(ms);
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${d.getHours()}:${pad(d.getMinutes())}`;
+  }
+  function fullTime(ms) {
+    const d = new Date(ms);
+    const days = Math.round((startOfDay(d) - startOfDay(new Date())) / 86400000);
+    const rel = days === 0 ? '今天' : days === 1 ? '明天' : days === 2 ? '后天' : '';
+    return `${rel ? rel + '（' : ''}${d.getMonth() + 1}月${d.getDate()}日 ${WEEK[d.getDay()]}${rel ? '）' : ''} ${d.getHours()}:${pad(d.getMinutes())}`;
+  }
+  function fromNow(ms) {
+    const s = Math.round((ms - Date.now()) / 60000);
+    if (s < 1) return '马上';
+    if (s < 60) return `${s} 分钟后`;
+    if (s < 1440) { const h = Math.floor(s / 60), mm = s % 60; return `${h} 小时${mm ? ' ' + mm + ' 分钟' : ''}后`; }
+    return `${Math.round(s / 1440)} 天后`;
+  }
+  // 到点后的“稍后”：10 分钟 / 1 小时 / 今晚（太晚了就换成明天中午）/ 明早
+  function snoozeOptions(now = new Date()) {
+    const late = now.getHours() * 60 + now.getMinutes() >= 19 * 60 + 30;
+    return [
+      { k: '10m', label: '10 分钟' },
+      { k: '1h', label: '1 小时' },
+      late ? { k: 'noon', label: '明天中午' } : { k: 'eve', label: '今晚 8 点' },
+      { k: 'am', label: '明早 9 点' }
+    ];
+  }
+  function snoozeAt(kind, now = new Date()) {
+    const d = new Date(now);
+    if (kind === '1h') return now.getTime() + 3600000;
+    if (kind === 'eve') { d.setHours(20, 0, 0, 0); return d > now ? d.getTime() : now.getTime() + 3600000; }
+    if (kind === 'noon') { d.setDate(d.getDate() + 1); d.setHours(12, 0, 0, 0); return d.getTime(); }
+    if (kind === 'am') { d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); return d.getTime(); }
+    return now.getTime() + 10 * 60000;
+  }
+
   function quickPicks(now = new Date()) {
     const at = (fn) => { const d = new Date(now); fn(d); return d.getTime(); };
     const evening = at(d => { d.setHours(18, 0, 0, 0); if (d <= now) d.setDate(d.getDate() + 1); });
     return [
       { label: '20 分钟后', at: now.getTime() + 20 * 60000 },
-      { label: fmtTime(evening).replace(':00', ':00'), at: evening },
+      { label: '1 小时后', at: now.getTime() + 3600000 },
+      { label: fmtTime(evening), at: evening },
       { label: '明早 9:00', at: at(d => { d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); }) },
       { label: '下周一 9:00', at: at(d => { const add = ((8 - d.getDay()) % 7) || 7; d.setDate(d.getDate() + add); d.setHours(9, 0, 0, 0); }) }
     ];
@@ -143,5 +233,5 @@
   }
   function applyTheme() { /* theme is driven by nativeTheme → prefers-color-scheme */ }
 
-  window.EN = { COLORS, COLOR_NAMES, fmtTime, fmtAgo, toLocalInput, parseTime, quickPicks, textOf, stats, firstImage, esc, fixImages, applyTheme, pad };
+  window.EN = { COLORS, COLOR_NAMES, fmtTime, fmtAgo, toLocalInput, parseTime, parseWhen, whenText, fullTime, fromNow, snoozeOptions, snoozeAt, quickPicks, textOf, stats, firstImage, esc, fixImages, applyTheme, pad };
 })();

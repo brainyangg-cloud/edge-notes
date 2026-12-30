@@ -41,7 +41,7 @@ function makeData(name, { notes, settings, files } = {}) {
   return dir;
 }
 async function launch(dir) {
-  const app = await electron.launch({ executablePath: ELECTRON, args: [ROOT, '--no-sandbox'], env: Object.assign({}, process.env, { EDGE_NOTES_DATA: dir }) });
+  const app = await electron.launch({ executablePath: ELECTRON, args: [ROOT, '--no-sandbox'], env: Object.assign({}, process.env, { EDGE_NOTES_DATA: dir, EDGE_NOTES_TEST: '1' }) });
   await sleep(2200);
   for (const w of app.windows()) watch(w);
   app.on('window', watch);
@@ -96,9 +96,37 @@ groups.core = async () => {
   await hover(edge);
   check('鼠标移到细条 → 展开标签', (await edge.evaluate(() => document.body.className)).includes('st-fan'));
   check('标签显示竖排标题', (await edge.locator('.tab[data-id] .lbl i').count()) > 10);
-  check('超过 5 张显示 +N', (await edge.locator('.tab.more').textContent()) === '+1');
-  await edge.locator('.tab[data-id]').nth(1).hover(); await sleep(600);
+  check('标签最多显示 4 个字', (await edge.locator('.tab[data-id]').first().locator('.lbl i').count()) <= 4);
+  check('超过 5 张：显示翻页滚动条', await edge.locator('#pager.on').count() === 1);
+  const tabOrder = () => edge.$$eval('.tab[data-id]:not(.gone)', els => els.sort((a, b) => parseFloat(a.style.top) - parseFloat(b.style.top)).map(e => e.dataset.id));
+  const firstIds = await tabOrder();
+  await edge.locator('.tab[data-id]').nth(2).hover(); await edge.mouse.wheel(0, 120); await sleep(500);
+  const pagedIds = await tabOrder();
+  check('在标签上滚滚轮 → 翻到后面的便签', pagedIds[0] === firstIds[1] && pagedIds.length === 5, (await edge.textContent('#pager .lbl')));
+  await edge.mouse.wheel(0, -120); await sleep(500);
+  check('往回滚 → 回到前面', (await tabOrder())[0] === firstIds[0]);
+  // 展开时直接打字 = 搜索
+  await edge.locator('.tab[data-id]').nth(0).hover(); await sleep(100);
+  await edge.keyboard.type('SF'); await sleep(400);
+  check('展开时直接打字 → 搜索，只留下搜到的标签', (await edge.locator('.tab[data-id]:not(.gone)').count()) === 1 && /1 张/.test(await edge.textContent('#qCount')));
+  await edge.keyboard.press('Escape'); await sleep(400);
+  check('Esc 清空搜索', (await edge.locator('.tab[data-id]:not(.gone)').count()) === 5 && (await edge.inputValue('#q')) === '');
+  const shopTab = edge.locator('.tab[data-id]').filter({ hasText: '购' });
+  await shopTab.hover(); await sleep(600);
   check('悬停标签 → 预览卡', await edge.locator('#preview.show').count() === 1);
+  await edge.locator('#preview .pv-task').first().click(); await sleep(400);
+  check('预览卡里直接勾清单', (await notesOf(edge)).find(n => n.title === '购物清单').html.includes('data-done="0"'));
+  // 拖标签排序：其他标签让位
+  const order0 = await edge.$$eval('.tab[data-id]:not(.gone)', els => els.sort((a, b) => parseFloat(a.style.top) - parseFloat(b.style.top)).map(e => e.dataset.id));
+  const t0 = await edge.locator(`.tab[data-id="${order0[0]}"]`).boundingBox();
+  const t2 = await edge.locator(`.tab[data-id="${order0[2]}"]`).boundingBox();
+  await edge.mouse.move(t0.x + 20, t0.y + 30); await edge.mouse.down();
+  await edge.mouse.move(t0.x + 20, t2.y + 40, { steps: 8 }); await sleep(300);
+  const moved1 = await edge.evaluate((id) => parseFloat(document.querySelector(`.tab[data-id="${id}"]`).style.top), order0[1]);
+  check('拖标签：别的标签实时让位', moved1 < t0.y + 2, `${Math.round(moved1)} vs ${Math.round(t0.y)}`);
+  await edge.mouse.up(); await sleep(500);
+  const order1 = (await notesOf(edge)).filter(n => !n.archived).sort((a, b) => a.order - b.order).map(n => n.id);
+  check('拖标签：松手后顺序变了', order1[2] === order0[0] && order1[0] === order0[1], JSON.stringify([order0.slice(0, 3), order1.slice(0, 3)]));
   await edge.screenshot({ path: path.join(OUT, 'core-fan.png') });
   await edge.locator('.tab[data-id]').first().click(); await sleep(500);
   check('点标签 → 打开便签', (await edge.evaluate(() => document.body.className)).includes('st-open'));
@@ -121,12 +149,30 @@ groups.core = async () => {
   await edge.click('#picks .q >> nth=0'); await edge.click('#alarmSave'); await sleep(300);
   const n0 = (await notesOf(edge)).find(n => n.title === '快递单号');
   check('设置提醒：20 分钟后', n0 && Math.abs(n0.remindAt - Date.now() - 20 * 60000) < 90000);
+  await edge.click('#chipRow .chip.alarm'); await sleep(200);
+  check('点提醒小签 → 直接改提醒', await edge.locator('#alarmPop.show').count() === 1);
+  await edge.fill('#when', '明天下午3点'); await sleep(150);
+  check('直接写“明天下午3点” → 下面显示会在几点提醒', /明天.*15:00/.test(await edge.textContent('#whenOut')), await edge.textContent('#whenOut'));
+  await edge.press('#when', 'Enter'); await sleep(300);
+  const n1 = new Date((await notesOf(edge)).find(n => n.title === '快递单号').remindAt);
+  const tmr = new Date(); tmr.setDate(tmr.getDate() + 1);
+  check('回车保存：明天 15:00', n1.getDate() === tmr.getDate() && n1.getHours() === 15 && n1.getMinutes() === 0, n1.toString());
+  await edge.click('#bAlarm'); await sleep(150);
+  await edge.fill('#when', '随便写写'); await sleep(100);
+  check('看不懂的时间：提示换个说法', /没看懂/.test(await edge.textContent('#whenOut')));
+  await edge.press('#when', 'Escape'); await sleep(150);
+  check('Esc 关掉提醒弹窗', await edge.locator('#alarmPop.show').count() === 0);
   await edge.keyboard.press('Escape'); await edge.mouse.move(300, 980); await sleep(900);
   const id = await edge.evaluate(async () => { const n = (await window.api.init()).notes.find(x => x.title === '会议纪要'); await window.api.updateNote(n.id, { remindAt: Date.now() + 1000 }); return n.id; });
   await sleep(11500);
   const due = (await notesOf(edge)).find(n => n.id === id);
   check('到点：标成提醒到了 + 弹出提醒卡片', due.due && await edge.locator('#remindCard.show').count() === 1);
   check('到点：细条发光', await edge.locator('#strip.glow').count() === 1);
+  check('到点卡片：稍后有 4 个选项', await edge.locator('#rcChips button').count() === 4);
+  await edge.screenshot({ path: path.join(OUT, 'core-remind.png') });
+  await edge.click('#rcChips [data-snooze="1h"]'); await sleep(400);
+  const sn = (await notesOf(edge)).find(n => n.id === id);
+  check('点“1 小时” → 一小时后再提醒', !sn.due && Math.abs(sn.snoozeAt - Date.now() - 3600000) < 60000);
   await hover(edge);
   await edge.locator('.tab[data-id]').nth(2).click({ button: 'right' }); await sleep(200);
   check('右键标签 → 菜单', await edge.locator('#menu .mi').count() >= 6);
@@ -144,6 +190,9 @@ groups.core = async () => {
   await mgr.fill('#q', '房东'); await sleep(300);
   check('全部便签：搜索', (await mgr.locator('.card').count()) === 1);
   await mgr.fill('#q', ''); await sleep(300);
+  await mgr.click('#navs [data-f="task"]'); await sleep(300);
+  check('全部便签：左边“清单”筛选', (await mgr.locator('.card').count()) === (await notesOf(edge)).filter(n => !n.archived && /class="task"/.test(n.html)).length && (await mgr.locator('.card .prog').count()) >= 1);
+  await mgr.click('#navs [data-f="all"]'); await sleep(300);
   await mgr.screenshot({ path: path.join(OUT, 'core-manager.png') });
   await edge.evaluate(() => window.api.openSettings());
   const st = await waitWin(app, 'settings.html'); await sleep(500);
@@ -254,6 +303,58 @@ groups.editing = async () => {
   await edge.screenshot({ path: path.join(OUT, 'editing.png') });
   await edge.evaluate(() => window.api.setSettings({ noteFont: 'SimSun', noteFontSize: 18 })); await sleep(300);
   check('默认字体 / 字号设置生效', (await select(edge, () => getComputedStyle(document.getElementById('editor')).fontSize)) === '18px');
+  // 选中文字 → 浮出格式条
+  await edge.click('#bFmt'); // 收起 Aa 格式条
+  await edge.evaluate(() => { const ed = document.getElementById('editor'); ed.focus(); const r = document.createRange(); r.selectNodeContents(ed.children[1]); getSelection().removeAllRanges(); getSelection().addRange(r); });
+  await sleep(300);
+  check('选中文字 → 上方浮出格式条', await edge.locator('#selBar.show').count() === 1);
+  await edge.click('#selBar [data-cmd=italic]'); await sleep(100);
+  check('浮出格式条：斜体', await select(edge, () => /italic/.test(document.getElementById('editor').children[1].innerHTML)));
+  await edge.click('#selBar [data-act=link]'); await edge.fill('#linkIn', 'example.net'); await edge.press('#linkIn', 'Enter'); await sleep(100);
+  check('浮出格式条：加链接（自动补 https://）', await select(edge, () => !!document.querySelector('#editor a[href="https://example.net"]')));
+  // “/” 插入菜单
+  await edge.click('#editor'); await edge.keyboard.press('Control+End'); await edge.keyboard.press('Enter');
+  await edge.keyboard.type('/'); await sleep(150);
+  check('行首打 “/” → 弹出插入菜单', await edge.locator('#slash.show .si').count() === 8);
+  await edge.keyboard.type('qd'); await sleep(100);
+  check('接着打字筛选（拼音首字母）', await edge.locator('#slash.show .si').count() === 1 && /清单/.test(await edge.textContent('#slash .si')));
+  await edge.keyboard.press('Enter'); await edge.keyboard.type('从菜单加的清单'); await sleep(100);
+  check('回车 → 插入清单，“/qd” 被删掉', await select(edge, () => { const l = document.getElementById('editor').lastElementChild; return l.className === 'task' && l.textContent === '从菜单加的清单'; }));
+  await edge.keyboard.press('Enter'); await edge.keyboard.press('Enter');
+  await edge.keyboard.type('/fgx'); await edge.keyboard.press('Enter'); await sleep(100);
+  check('“/fgx” → 分隔线', await edge.locator('#editor > hr').count() === 1);
+  await edge.keyboard.type('a/b'); await sleep(100);
+  check('字中间的 “/” 不弹菜单', await edge.locator('#slash.show').count() === 0);
+  // Alt + ↑：整行上移
+  const beforeMove = await edge.$$eval('#editor > *', els => els.map(e => e.textContent));
+  await edge.keyboard.press('Alt+ArrowUp'); await sleep(250);
+  const afterMove = await edge.$$eval('#editor > *', els => els.map(e => e.textContent));
+  check('Alt + ↑ 把这一行往上移', afterMove[afterMove.length - 2] === 'a/b' && afterMove.length === beforeMove.length, JSON.stringify(afterMove.slice(-3)));
+  // 拖把手换行
+  const rows = edge.locator('#editor > *');
+  const r0 = await rows.nth(0).boundingBox();
+  await edge.mouse.move(r0.x + 40, r0.y + 8); await sleep(150);
+  check('鼠标停在一行上 → 左边出现拖动把手', await edge.locator('#lineHandle.show').count() === 1);
+  const hb = await edge.locator('#lineHandle').boundingBox();
+  const r2b = await rows.nth(2).boundingBox();
+  const firstText = await rows.nth(0).textContent();
+  await edge.mouse.move(hb.x + 8, hb.y + 10); await edge.mouse.down();
+  await edge.mouse.move(hb.x + 8, r2b.y + r2b.height - 2, { steps: 8 }); await sleep(100);
+  check('拖动时显示落点线', await select(edge, () => document.getElementById('dropLine').style.display === 'block'));
+  await edge.mouse.up(); await sleep(300);
+  check('松手 → 这一行换到新位置', (await rows.nth(2).textContent()) === firstText && (await rows.nth(0).textContent()) !== firstText);
+  // 勾清单 → 进度小签跟着变
+  await edge.evaluate(() => { const ed = document.getElementById('editor'); ed.insertAdjacentHTML('beforeend', '<div class="task" data-done="0"><span class="cb" contenteditable="false"></span>甲</div><div class="task" data-done="0"><span class="cb" contenteditable="false"></span>乙</div>'); ed.dispatchEvent(new InputEvent('input', { bubbles: true })); });
+  await sleep(100);
+  const prog0 = await edge.textContent('#chipRow .prog');
+  await edge.locator('#editor .task .cb').last().click(); await sleep(150);
+  const prog1 = await edge.textContent('#chipRow .prog');
+  check('勾清单 → 进度小签跟着变', prog0 !== prog1 && /\d+ \/ \d+/.test(prog1), `${prog0} → ${prog1}`);
+  // 标题前的小圆点换颜色
+  await edge.click('#bColor'); await sleep(150);
+  await edge.click('#menu [data-color="pink"]'); await sleep(400);
+  check('点标题前的小圆点 → 换颜色', (await notesOf(edge)).find(n => n.title === '新便签').color === 'pink');
+  check('底部显示“已保存”', /已保存|正在保存/.test(await edge.textContent('#saved')));
   // 页面不能弹新窗口
   const n0 = app.windows().length;
   await edge.evaluate(() => window.open('https://example.org/x')); await sleep(400);

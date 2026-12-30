@@ -1,47 +1,58 @@
 :root {
   --font: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', sans-serif;
   --mono: 'Cascadia Mono', Consolas, ui-monospace, monospace;
-  --accent: #0067c0;
+  --accent: #2F6FEB;
   --accent-fg: #ffffff;
   --danger: #c42b1c;
-  --bg: #f3f3f3;
-  --card: #fbfbfb;
-  --card-border: #e5e5e5;
-  --text: #1f1f1f;
-  --text-2: #5c5c5c;
+  --bg: #F6F7F9;
+  --side: #EEF0F3;
+  --card: #ffffff;
+  --card-border: #E3E6EB;
+  --text: #1B1F27;
+  --text-2: #5B6473;
   --input: #ffffff;
-  --input-border: #d1d1d1;
-  --hover: rgba(0, 0, 0, 0.05);
-  --menu: rgba(249, 249, 249, 0.97);
+  --input-border: #DADDE3;
+  --hover: rgba(15, 23, 42, 0.05);
+  --menu: rgba(250, 250, 252, 0.97);
+  --out: cubic-bezier(.2, .9, .3, 1);
   --menu-border: rgba(0, 0, 0, 0.1);
   --shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
-  --c-yellow: 255 211 92;  --n-yellow: 255 240 184;
-  --c-green: 111 214 168;  --n-green: 208 244 226;
-  --c-blue: 115 178 255;   --n-blue: 214 232 255;
-  --c-pink: 255 158 192;   --n-pink: 255 222 234;
-  --c-purple: 195 166 255; --n-purple: 233 224 255;
-  --c-gray: 200 200 200;   --n-gray: 240 240 240;
-  --note-text: #2b2410;
+  /* 便签颜色：c 边色（圆点 / 勾选框 / 进度）、t 标签底色、r 描边、n 便签底色、k 字色 */
+  --c-yellow: 233 185 73;  --t-yellow: 255 244 204; --r-yellow: 234 213 138; --n-yellow: 255 248 222; --k-yellow: #4A3A00;
+  --c-green: 63 174 124;   --t-green: 221 243 231;  --r-green: 169 220 192;  --n-green: 236 249 241;  --k-green: #0F3D27;
+  --c-blue: 78 139 234;    --t-blue: 223 235 255;   --r-blue: 175 201 242;   --n-blue: 237 244 255;   --k-blue: #1B3A6B;
+  --c-pink: 224 104 143;   --t-pink: 255 227 236;   --r-pink: 242 181 200;   --n-pink: 255 240 245;   --k-pink: #5C1730;
+  --c-purple: 138 106 230; --t-purple: 236 229 255; --r-purple: 201 184 244; --n-purple: 244 240 255; --k-purple: #2E1A66;
+  --c-gray: 125 133 146;   --t-gray: 238 239 242;   --r-gray: 205 209 216;   --n-gray: 245 246 248;   --k-gray: #2A303B;
+  --note-text: #2A303B;
+  --remind: #E8590C;
+  --remind-ink: #A8400A;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --accent: #4cc2ff;
-    --accent-fg: #00213a;
+    --accent: #6E9CFF;
+    --accent-fg: #0B1A3A;
     --danger: #ff99a4;
-    --bg: #202020;
-    --card: #2b2b2b;
-    --card-border: #383838;
-    --text: #f2f2f2;
-    --text-2: #b4b4b4;
-    --input: #2d2d2d;
-    --input-border: #4a4a4a;
+    --bg: #1A1D23;
+    --side: #15181D;
+    --card: #23272F;
+    --card-border: #343B46;
+    --text: #E9ECF1;
+    --text-2: #A3ABB8;
+    --input: #23272F;
+    --input-border: #3A414D;
     --hover: rgba(255, 255, 255, 0.06);
-    --menu: rgba(44, 44, 44, 0.97);
+    --menu: rgba(38, 43, 52, 0.97);
     --menu-border: rgba(255, 255, 255, 0.1);
     --shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
-    --n-yellow: 52 46 30; --n-green: 30 48 40; --n-blue: 30 40 56; --n-pink: 54 34 42; --n-purple: 42 36 58; --n-gray: 44 44 44;
-    --note-text: #ececec;
+    /* 深色：便签统一深灰，颜色只留在色条、圆点和勾选框上 */
+    --t-yellow: 38 43 52; --t-green: 38 43 52; --t-blue: 38 43 52; --t-pink: 38 43 52; --t-purple: 38 43 52; --t-gray: 38 43 52;
+    --r-yellow: 52 59 70; --r-green: 52 59 70; --r-blue: 52 59 70; --r-pink: 52 59 70; --r-purple: 52 59 70; --r-gray: 52 59 70;
+    --n-yellow: 34 39 49; --n-green: 34 39 49; --n-blue: 34 39 49; --n-pink: 34 39 49; --n-purple: 34 39 49; --n-gray: 34 39 49;
+    --k-yellow: #E9ECF1; --k-green: #E9ECF1; --k-blue: #E9ECF1; --k-pink: #E9ECF1; --k-purple: #E9ECF1; --k-gray: #E9ECF1;
+    --note-text: #D6DBE3;
+    --remind-ink: #FFB38A;
     color-scheme: dark;
   }
 }
