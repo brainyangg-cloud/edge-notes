@@ -83,26 +83,45 @@ function render() {
     if (st.imgs) meta.push(`${st.imgs} 张图片`);
     if (n.pinned) meta.push('已钉住');
     meta.push(esc(fmtAgo(n.updatedAt)));
-    return `<button class="card" data-id="${n.id}" style="--tc:var(--c-${n.color});--nc:var(--n-${n.color})" title="双击在边缘打开">` +
+    return `<div class="card" role="button" tabindex="0" data-id="${n.id}" style="--tc:var(--c-${n.color});--nc:var(--n-${n.color})" title="双击在边缘打开">` +
+      `<div class="acts"><button data-act="open" title="在边缘打开">打开</button><button data-act="archive" title="归档">归档</button><button data-act="del" title="删除（会先确认，删除前自动备份）">删除</button></div>` +
       `<b>${highlight(n.title || '无标题', q)}</b>` +
-      (img ? `<img src="${imgBase + encodeURIComponent(img)}" alt="">` : '') +
-      `<p>${highlight(textOf(n.html).slice(0, 160), q)}</p><div class="meta">${meta.join('<span>·</span>')}</div></button>`;
+      (img ? `<img src="${imgBase + encodeURIComponent(img)}" alt="" loading="lazy" decoding="async">` : '') +
+      `<p>${highlight(textOf(n.html).slice(0, 160), q)}</p><div class="meta">${meta.join('<span>·</span>')}</div></div>`;
   }).join('') + '</div>';
 }
 
 $('#list').addEventListener('dblclick', (e) => { const c = e.target.closest('.card'); if (c) window.api.openNote(c.dataset.id); });
 $('#list').addEventListener('keydown', (e) => { const c = e.target.closest('.card'); if (c && e.key === 'Enter') window.api.openNote(c.dataset.id); });
 $('#list').addEventListener('click', async (e) => {
+  const act = e.target.closest('[data-act]');
+  if (act) {
+    const id = act.closest('.card').dataset.id;
+    const n = notes.find(x => x.id === id);
+    if (act.dataset.act === 'open') window.api.openNote(id);
+    else if (act.dataset.act === 'archive') await window.api.updateNote(id, { archived: true, due: false });
+    else if (act.dataset.act === 'del' && confirm(`删除“${n ? n.title || '便签' : ''}”？删除前会自动备份一份，可以在 设置 → 数据与备份 里恢复。`)) { await window.api.backupNow(); await window.api.deleteNote(id); }
+    return;
+  }
   const r = e.target.closest('[data-restore]');
   const d = e.target.closest('[data-del]');
   if (r) await window.api.updateNote(r.dataset.restore, { archived: false });
   if (d) {
     const n = notes.find(x => x.id === d.dataset.del);
-    if (confirm(`彻底删除“${n ? n.title || '便签' : ''}”？此操作不能撤销。`)) await window.api.deleteNote(d.dataset.del);
+    if (confirm(`彻底删除“${n ? n.title || '便签' : ''}”？删除前会自动备份一份，可以在 设置 → 数据与备份 里恢复。`)) { await window.api.backupNow(); await window.api.deleteNote(d.dataset.del); }
   }
 });
 
-window.api.on('notes:changed', (l) => { notes = l; render(); });
+// 打字时边缘窗口每半秒保存一次：这里合并成一次重画，窗口在后台时先不画
+let renderTimer = 0, dirty = false;
+function scheduleRender() {
+  dirty = true;
+  if (document.hidden) return;
+  clearTimeout(renderTimer);
+  renderTimer = setTimeout(() => { dirty = false; const y = document.querySelector('main').scrollTop; render(); document.querySelector('main').scrollTop = y; }, 150);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && dirty) scheduleRender(); });
+window.api.on('notes:changed', (l) => { notes = l; scheduleRender(); });
 window.api.on('manager:tab', (t) => setTab(t || 'notes'));
 document.addEventListener('keydown', (e) => { if (e.ctrlKey && e.key === 'f') { e.preventDefault(); $('#q').focus(); } if (e.key === 'Escape') window.api.closeWindow(); });
 (async () => { const d = await window.api.init(); notes = d.notes; imgBase = d.imgBase; render(); })();

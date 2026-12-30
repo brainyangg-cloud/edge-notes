@@ -27,6 +27,11 @@ input[type=range] { width: 200px; accent-color: var(--accent); }
 .rad { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 6px 0; }
 .rad input { accent-color: var(--accent); margin: 0; }
 .path { font-family: var(--mono); font-size: 12px; color: var(--text-2); word-break: break-all; }
+.bk { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--card-border); font-size: 13px; }
+.bk:first-child { border-top: none; }
+.bk .when { width: 150px; font-family: var(--mono); font-size: 12px; }
+.bk .what { flex: 1; color: var(--text-2); }
+.bk .tag { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: var(--hover); color: var(--text-2); }
 #msg { position: fixed; bottom: 18px; right: 24px; padding: 8px 14px; border-radius: 6px; background: rgba(32,32,32,.94); color: #fff; font-size: 13px; display: none; }
 select.field { min-width: 150px; }
 </style>
@@ -46,6 +51,8 @@ select.field { min-width: 150px; }
   <div class="card"><div>显示器<div class="d">多块屏幕时，停靠在哪一块</div></div><div class="ctl"><select class="field" id="display" aria-label="显示器"></select></div></div>
   <div class="card"><div>鼠标停留多久展开</div><div class="ctl"><select class="field" data-key="hoverDelay" data-num="1" aria-label="展开延迟"><option value="0">立即</option><option value="150">0.15 秒</option><option value="300">0.3 秒</option><option value="600">0.6 秒</option></select></div></div>
   <div class="card"><div>鼠标离开多久收起</div><div class="ctl"><select class="field" data-key="leaveDelay" data-num="1" aria-label="收起延迟"><option value="300">0.3 秒</option><option value="600">0.6 秒</option><option value="1000">1 秒</option><option value="2000">2 秒</option></select></div></div>
+  <div class="card"><div>细条的高度位置<div class="d">细线和标签在屏幕边缘的上下位置</div></div><div class="ctl"><span style="font-size:12px;color:var(--text-2)">上</span><input type="range" min="10" max="85" step="1" id="stripPos" aria-label="细条的高度位置"><span style="font-size:12px;color:var(--text-2)">下</span></div></div>
+  <div class="card"><div>整条边缘都能展开<div class="d">鼠标碰到屏幕边缘任何位置都展开（不只是细线那一段）。会占住边缘 3 像素，贴边的滚动条最边上一点点点不到</div></div><label class="toggle"><input type="checkbox" data-key="edgeHot" aria-label="整条边缘都能展开"><span></span></label></div>
   <div class="card"><div>保持展开<div class="d">标签一直露在边缘，不用悬停</div></div><label class="toggle"><input type="checkbox" data-key="keepOpen" aria-label="保持展开"><span></span></label></div>
   <div class="card"><div>开机自动启动</div><label class="toggle"><input type="checkbox" data-key="autostart" aria-label="开机自动启动"><span></span></label></div>
 
@@ -86,6 +93,10 @@ select.field { min-width: 150px; }
   <h1 id="data" style="margin-top:34px">数据与备份</h1>
   <div class="card"><div>数据位置<div class="path" id="dataDir"></div><div class="d">notes.json 保存全部便签，images 文件夹放图片，backups 文件夹每天自动备份一份（保留 30 天）</div></div><div class="ctl"><button class="btn" id="openDir">打开文件夹</button></div></div>
   <div class="card"><div>备份与导出</div><div class="ctl"><button class="btn" id="backup">立即备份</button><button class="btn" id="export">导出为 Markdown</button></div></div>
+  <div class="card" style="align-items:flex-start;flex-direction:column;gap:8px"><div style="width:100%;display:flex;justify-content:space-between;align-items:center">从备份恢复<button class="btn" id="bkRefresh">刷新</button></div>
+    <div class="d">恢复前会先把现在的便签另存一份（“恢复前”），恢复错了还能再恢复回来。</div>
+    <div id="bkList" style="width:100%"></div></div>
+  <div class="card"><div>出问题时<div class="d">软件出错会记在日志里，联系技术支持时把日志文件发过去</div></div><div class="ctl"><button class="btn" id="openLogs">打开日志文件夹</button></div></div>
   <h1 id="update" style="margin-top:34px">更新</h1>
   <div class="card"><div>自动更新<div class="d">有新版本时在后台下载，退出或重启时自动安装</div></div><label class="toggle"><input type="checkbox" data-key="autoUpdate" aria-label="自动更新"><span></span></label></div>
   <div class="card"><div>当前版本 <span id="ver"></span><div class="d" id="upMsg">—</div></div><div class="ctl"><button class="btn" id="upCheck">检查更新</button><button class="btn primary" id="upInstall" style="display:none">立即重启更新</button></div></div>

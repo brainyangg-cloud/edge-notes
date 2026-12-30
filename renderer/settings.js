@@ -24,6 +24,7 @@ function fill() {
   $$('input[type=checkbox][data-key]').forEach(c => { c.checked = !!s[c.dataset.key]; });
   $('#scale').value = Math.round((s.deckScale || 1) * 100); $('#scaleV').textContent = $('#scale').value + '%';
   $('#opacity').value = Math.round((s.opacity ?? 0.82) * 100); $('#opacityV').textContent = $('#opacity').value + '%';
+  $('#stripPos').value = Math.round((Number(s.stripPos) || 0.38) * 100);
   $$('input[name=drm]').forEach(r => { r.checked = r.value === s.defaultRemindMode; });
   $$('.key[data-sc]').forEach(k => { if (!k.classList.contains('rec')) k.textContent = (s.shortcuts || {})[k.dataset.sc] || '未设置'; });
   $('#display').value = String(s.displayId ?? '');
@@ -37,6 +38,7 @@ $$('select[data-key]').forEach(sel => sel.addEventListener('change', () => set({
 $$('input[type=checkbox][data-key]').forEach(c => c.addEventListener('change', () => set({ [c.dataset.key]: c.checked })));
 $('#display').addEventListener('change', (e) => set({ displayId: e.target.value ? Number(e.target.value) : null }));
 $('#scale').addEventListener('input', (e) => { $('#scaleV').textContent = e.target.value + '%'; set({ deckScale: Number(e.target.value) / 100 }); });
+$('#stripPos').addEventListener('input', (e) => set({ stripPos: Number(e.target.value) / 100 }));
 $('#opacity').addEventListener('input', (e) => { $('#opacityV').textContent = e.target.value + '%'; set({ opacity: Number(e.target.value) / 100 }); });
 $$('input[name=drm]').forEach(r => r.addEventListener('change', () => set({ defaultRemindMode: r.value })));
 
@@ -92,7 +94,26 @@ async function stop(value) {
 }
 
 $('#openDir').onclick = () => window.api.openDataDir();
-$('#backup').onclick = async () => { await window.api.backupNow(); msg('已备份到 backups 文件夹'); };
+$('#backup').onclick = async () => { await window.api.backupNow(); msg('已备份到 backups 文件夹'); renderBackups(); };
+$('#openLogs').onclick = () => window.api.openLogs();
+$('#bkRefresh').onclick = () => renderBackups();
+const KIND = { daily: '每天自动', manual: '手动', restore: '恢复前' };
+async function renderBackups() {
+  const list = await window.api.listBackups();
+  $('#bkList').innerHTML = list.length ? list.slice(0, 40).map(b => `<div class="bk"><span class="when">${EN.esc(b.label)}</span><span class="tag">${KIND[b.kind] || ''}</span>` +
+    `<span class="what">${b.ok ? `${b.count} 张便签${b.archived ? ` · 归档 ${b.archived}` : ''}` : '<span style="color:var(--danger)">文件损坏</span>'}</span>` +
+    (b.ok ? `<button class="btn" data-file="${EN.esc(b.file)}">恢复这一份</button>` : '') + '</div>').join('')
+    : '<div class="d">还没有备份（每天第一次打开软件时自动备份）</div>';
+}
+$('#bkList').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-file]');
+  if (!b) return;
+  const label = b.closest('.bk').querySelector('.when').textContent;
+  if (!confirm(`把便签恢复成 ${label} 那份备份？现在的便签会先另存为“恢复前”的备份。`)) return;
+  const r = await window.api.restoreBackup(b.dataset.file);
+  msg(r.ok ? `已恢复（${r.count} 张便签）` : r.message || '恢复失败');
+  renderBackups();
+});
 $('#export').onclick = () => window.api.exportMarkdown(null);
 
 // nav highlight
@@ -122,4 +143,5 @@ window.api.on('settings:changed', (n) => { s = n; fill(); });
   $('#ver').textContent = d.version;
   showUpdate(await window.api.updateStatus());
   fill();
+  renderBackups();
 })();

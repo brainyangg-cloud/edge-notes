@@ -24,6 +24,7 @@ fmtBar.addEventListener('mousedown', (e) => { if (e.target.closest('button')) e.
 function exec(cmd, val) {
   restoreRange();
   document.execCommand(cmd, false, val);
+  if (cmd === 'insertUnorderedList' || cmd === 'insertOrderedList') unwrapList();
   scheduleSave();
   syncFmt();
 }

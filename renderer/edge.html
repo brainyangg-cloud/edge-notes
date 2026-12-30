@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="edge.css">
 </head>
 <body class="st-rest">
+  <div id="edgeHot" class="hit" aria-hidden="true"></div>
   <div id="strip" class="hit" role="button" aria-label="便签，鼠标移入展开"></div>
   <div id="deck"></div>
   <button id="addBtn" class="hit" aria-label="新建便签" title="新建便签 (Ctrl+Alt+N)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -108,6 +109,7 @@
   <div id="toast" class="hit"><span></span><button>撤销</button></div>
   <div id="hint" class="hit">便签都藏在这里。<br>鼠标移到这条细线上就会展开。</div>
   <div id="flash"></div>
+  <div id="notice" class="hit" role="alert" title="点一下关闭"><span></span></div>
   <div id="menu" class="menu hit" style="display:none"></div>
 
   <script src="common.js"></script>

@@ -7,14 +7,16 @@ let status = { state: 'idle', version: null, percent: 0, message: '' };
 let listener = () => {};
 let timer = null;
 let notified = false;
+let beforeInstall = null;
 
 function set(patch) {
   status = Object.assign({}, status, patch);
   listener(status);
 }
 
-function init({ onStatus, enabled, icon }) {
+function init({ onStatus, enabled, icon, beforeInstall: bi }) {
   listener = onStatus || listener;
+  beforeInstall = bi || null;
   if (!app.isPackaged) { set({ state: 'dev', message: '开发模式下不检查更新' }); return; }
   try {
     ({ autoUpdater } = require('electron-updater'));
@@ -65,10 +67,13 @@ async function check() {
   return status;
 }
 
+// 安装前先让正在编辑的便签存好（main.js 传进来的 beforeInstall）
 function install() {
   if (!autoUpdater || status.state !== 'ready') return false;
   app.isQuiting = true;
-  setImmediate(() => autoUpdater.quitAndInstall(false, true));
+  Promise.resolve(beforeInstall ? beforeInstall() : null).catch(() => {}).finally(() => {
+    setImmediate(() => autoUpdater.quitAndInstall(false, true));
+  });
   return true;
 }
 

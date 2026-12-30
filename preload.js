@@ -23,6 +23,10 @@ contextBridge.exposeInMainWorld('api', {
   openDataDir: inv('open:dataDir'),
   exportMarkdown: inv('export:md'),
   backupNow: inv('backup:now'),
+  listBackups: inv('backup:list'),
+  restoreBackup: inv('backup:restore'),
+  openLogs: inv('open:logs'),
+  openExternal: inv('open:external'),
   captureSave: inv('capture:save'),
   captureHide: inv('capture:hide'),
   welcomeDone: inv('welcome:done'),
@@ -32,9 +36,10 @@ contextBridge.exposeInMainWorld('api', {
   installUpdate: inv('update:install'),
   setIgnore: (v) => ipcRenderer.send('edge:ignore', v),
   focusEdge: () => ipcRenderer.send('edge:focus'),
+  flushed: () => ipcRenderer.send('edge:flushed'),
   on: (ch, fn) => {
     const ok = ['notes:changed', 'settings:changed', 'theme:changed', 'edge:blur', 'edge:toggle', 'edge:open',
-      'edge:remind', 'edge:flash', 'edge:hint', 'capture:reset', 'manager:tab', 'viewer:load', 'update:status'];
+      'edge:remind', 'edge:flash', 'edge:hint', 'capture:reset', 'manager:tab', 'viewer:load', 'update:status', 'edge:flush', 'edge:notice'];
     if (!ok.includes(ch)) return;
     ipcRenderer.on(ch, (_e, d) => fn(d));
   }

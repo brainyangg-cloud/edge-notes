@@ -1,17 +1,18 @@
 {
   "name": "edge-notes",
   "productName": "边缘便签",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "藏在屏幕边缘的半透明便签：图文、清单、到点提醒",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win --x64 --publish never",
-    "release": "electron-builder --win --x64 --publish always"
+    "release": "electron-builder --win --x64 --publish always",
+    "test": "xvfb-run -a node test/run.cjs"
   },
   "license": "MIT",
   "devDependencies": {
-    "electron": "33.2.1",
+    "electron": "45.7.0",
     "electron-builder": "25.1.8"
   },
   "author": "brainyangg-cloud",
@@ -71,7 +72,13 @@
         "repo": "edge-notes",
         "releaseType": "release"
       }
-    ]
+    ],
+    "electronLanguages": [
+      "zh-CN",
+      "zh-TW",
+      "en-US"
+    ],
+    "compression": "maximum"
   },
   "dependencies": {
     "electron-updater": "6.3.9"

@@ -24,25 +24,91 @@ const NOTES_FILE = path.join(DATA, 'notes.json');
 const SETTINGS_FILE = path.join(DATA, 'settings.json');
 for (const d of [DATA, IMG_DIR, BK_DIR]) fs.mkdirSync(d, { recursive: true });
 
+const LOG_DIR = path.join(DATA, 'logs');
+fs.mkdirSync(LOG_DIR, { recursive: true });
+const LOG_FILE = path.join(LOG_DIR, 'main.log');
+// 出错写进 logs/main.log（超过 1 MB 换一个新文件），方便以后查问题
+function log(...args) {
+  const line = `[${new Date().toISOString()}] ` + args.map(a => (a instanceof Error ? a.stack || a.message : typeof a === 'string' ? a : JSON.stringify(a))).join(' ') + '\n';
+  try {
+    if (fs.existsSync(LOG_FILE) && fs.statSync(LOG_FILE).size > 1024 * 1024) fs.renameSync(LOG_FILE, LOG_FILE + '.old');
+    fs.appendFileSync(LOG_FILE, line, 'utf8');
+  } catch { /* ignore */ }
+  if (!app.isPackaged) console.error(line.trim());
+}
+process.on('uncaughtException', (e) => log('uncaughtException', e));
+process.on('unhandledRejection', (e) => log('unhandledRejection', e instanceof Error ? e : String(e)));
+
 const DEFAULT_SETTINGS = {
   dock: 'right', displayId: null, deckStyle: 'tabs', deckScale: 1, keepOpen: false,
   opacity: 0.82, hoverDelay: 150, leaveDelay: 600, theme: 'system', autostart: true,
   defaultRemindMode: 'notify', welcomed: false, autoUpdate: true, noteFont: '', noteFontSize: 14,
+  stripPos: 0.38, edgeHot: false,
   shortcuts: { newNote: 'Ctrl+Alt+N', capture: 'Ctrl+Shift+Space', toggle: 'Ctrl+Alt+Space', all: 'Ctrl+Alt+A' }
 };
 
 function readJSON(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
+function sleepSync(ms) { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* ignore */ } }
+// 先写临时文件并刷到磁盘，再整体替换：写到一半断电也不会把原文件弄坏。
+// Windows 上杀毒软件 / 同步盘偶尔会占住文件，替换失败就重试几次，最后退回直接复制。
 function writeJSON(file, data) {
   const tmp = file + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 1), 'utf8');
-  fs.renameSync(tmp, file);
+  const fd = fs.openSync(tmp, 'w');
+  try { fs.writeSync(fd, JSON.stringify(data, null, 1)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(tmp, file); return; } catch (e) {
+      if (i >= 5 || !/EPERM|EBUSY|EACCES/.test(e.code || '')) {
+        log('writeJSON rename failed, copying instead', file, e);
+        fs.copyFileSync(tmp, file);
+        try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+        return;
+      }
+      sleepSync(60 * (i + 1));
+    }
+  }
 }
+// 读便签：notes.json 坏了（断电、磁盘错误）不能当成第一次运行，否则会被欢迎便签覆盖。
+// 依次试 临时文件 → 最近的备份；坏文件改名留着。
+let recoveredFrom = null;
+function loadNotes() {
+  if (!fs.existsSync(NOTES_FILE)) {
+    const tmp = readJSON(NOTES_FILE + '.tmp', null);
+    if (Array.isArray(tmp)) { recoveredFrom = '临时文件'; return tmp; }
+    return null; // 真的是第一次运行
+  }
+  const cur = readJSON(NOTES_FILE, null);
+  if (Array.isArray(cur)) return cur;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  try { fs.copyFileSync(NOTES_FILE, path.join(DATA, `notes.corrupt-${stamp}.json`)); } catch { /* ignore */ }
+  log('notes.json unreadable, trying to recover');
+  const tmp = readJSON(NOTES_FILE + '.tmp', null);
+  if (Array.isArray(tmp)) { recoveredFrom = '临时文件'; return tmp; }
+  const bks = listBackups();
+  for (const b of bks) {
+    const d = readJSON(path.join(BK_DIR, b.file), null);
+    if (Array.isArray(d)) { recoveredFrom = `${b.label} 的备份`; return d; }
+  }
+  recoveredFrom = '空白（没有可用的备份）';
+  return [];
+}
+function listBackups() {
+  try {
+    return fs.readdirSync(BK_DIR).filter(n => /^notes-.*\.json$/.test(n)).map(file => {
+      const st = fs.statSync(path.join(BK_DIR, file));
+      const m = file.match(/^notes-(\d{4}-\d{2}-\d{2})(?:-(\d{2})-?(\d{2}))?/);
+      const label = m ? m[1] + (m[2] ? ` ${m[2]}:${m[3]}` : '') : file;
+      return { file, label, size: st.size, mtime: st.mtimeMs, kind: /before-restore/.test(file) ? 'restore' : /^notes-\d{4}-\d{2}-\d{2}\.json$/.test(file) ? 'daily' : 'manual' };
+    }).sort((a, b) => b.mtime - a.mtime);
+  } catch { return []; }
+}
+function localDate(d = new Date()) { const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; }
+function localStamp(d = new Date()) { const p = (n) => String(n).padStart(2, '0'); return `${localDate(d)}-${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`; }
 
 let settings = Object.assign({}, DEFAULT_SETTINGS, readJSON(SETTINGS_FILE, {}));
 settings.shortcuts = Object.assign({}, DEFAULT_SETTINGS.shortcuts, settings.shortcuts || {});
-let notes = readJSON(NOTES_FILE, null);
+let notes = loadNotes();
 const firstRun = !Array.isArray(notes);
 if (firstRun) {
   const now = Date.now();
@@ -57,19 +123,27 @@ if (firstRun) {
 let saveTimer = null;
 function saveNotes() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => writeJSON(NOTES_FILE, notes), 200);
+  saveTimer = setTimeout(() => { try { writeJSON(NOTES_FILE, notes); } catch (e) { log('save notes', e); } }, 200);
 }
-function saveSettings() { writeJSON(SETTINGS_FILE, settings); }
+let settingsTimer = null;
+function saveSettings() { clearTimeout(settingsTimer); settingsTimer = setTimeout(() => { try { writeJSON(SETTINGS_FILE, settings); } catch (e) { log('save settings', e); } }, 250); }
 function uid() { return Date.now().toString(36) + crypto.randomBytes(3).toString('hex'); }
 
+// 每天第一次运行时备份一份（按本地日期），保留最近 30 天；手动备份 / 恢复前的备份另外最多留 20 份
 function dailyBackup() {
   try {
-    const day = new Date().toISOString().slice(0, 10);
-    const f = path.join(BK_DIR, `notes-${day}.json`);
-    if (!fs.existsSync(f) && fs.existsSync(NOTES_FILE)) fs.copyFileSync(NOTES_FILE, f);
-    const all = fs.readdirSync(BK_DIR).filter(n => n.startsWith('notes-')).sort();
-    while (all.length > 30) fs.unlinkSync(path.join(BK_DIR, all.shift()));
-  } catch (e) { console.error('backup', e); }
+    const f = path.join(BK_DIR, `notes-${localDate()}.json`);
+    if (!fs.existsSync(f) && Array.isArray(notes) && notes.length) writeJSON(f, notes);
+    const daily = fs.readdirSync(BK_DIR).filter(n => /^notes-\d{4}-\d{2}-\d{2}\.json$/.test(n)).sort();
+    while (daily.length > 30) fs.unlinkSync(path.join(BK_DIR, daily.shift()));
+    const other = fs.readdirSync(BK_DIR).filter(n => /^notes-.+\.json$/.test(n) && !/^notes-\d{4}-\d{2}-\d{2}\.json$/.test(n)).sort();
+    while (other.length > 20) fs.unlinkSync(path.join(BK_DIR, other.shift()));
+  } catch (e) { log('backup', e); }
+}
+function backupNow(tag) {
+  const f = path.join(BK_DIR, `notes-${localStamp()}${tag ? '-' + tag : ''}.json`);
+  writeJSON(f, notes);
+  return f;
 }
 
 // ---------- windows ----------
@@ -96,7 +170,7 @@ function createEdge() {
     movable: false, minimizable: false, maximizable: false, skipTaskbar: true,
     alwaysOnTop: true, hasShadow: false, focusable: true, show: false,
     backgroundColor: '#00000000',
-    webPreferences: { preload: path.join(__dirname, 'preload.js') }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), spellcheck: false }
   });
   edgeWin.setAlwaysOnTop(true, 'pop-up-menu');
   edgeWin.setVisibleOnAllWorkspaces(true);
@@ -105,13 +179,22 @@ function createEdge() {
   edgeWin.loadFile(path.join(__dirname, 'renderer', 'edge.html'));
   edgeWin.once('ready-to-show', () => edgeWin.showInactive());
   edgeWin.on('blur', () => send(edgeWin, 'edge:blur'));
+  // 边缘窗口万一崩溃 / 卡死：重新建一个，免得细条消失后只能重启软件
+  edgeWin.webContents.on('render-process-gone', (_e, d) => {
+    log('edge renderer gone', d);
+    if (app.isQuiting) return;
+    try { edgeWin.destroy(); } catch { /* ignore */ }
+    edgeWin = null;
+    setTimeout(createEdge, 500);
+  });
+  edgeWin.on('unresponsive', () => log('edge window unresponsive'));
 }
 
 function baseWin(opts, file) {
   const w = new BrowserWindow(Object.assign({
     icon: iconPath, autoHideMenuBar: true, show: false,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#202020' : '#f3f3f3',
-    webPreferences: { preload: path.join(__dirname, 'preload.js') }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), spellcheck: false }
   }, opts));
   w.setMenu(null);
   w.loadFile(path.join(__dirname, 'renderer', file));
@@ -126,7 +209,7 @@ function openCapture() {
     width: 560, height: 170, x: Math.round(wa.x + (wa.width - 560) / 2), y: Math.round(wa.y + wa.height * 0.22),
     frame: false, transparent: true, resizable: false, skipTaskbar: true, alwaysOnTop: true, show: false,
     backgroundColor: '#00000000',
-    webPreferences: { preload: path.join(__dirname, 'preload.js') }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), spellcheck: false }
   });
   captureWin.loadFile(path.join(__dirname, 'renderer', 'capture.html'));
   captureWin.once('ready-to-show', () => { captureWin.show(); captureWin.focus(); });
@@ -195,6 +278,7 @@ function updateTray() {
     { label: '设置', click: openSettings },
     { label: up.state === 'downloading' ? `正在下载更新 ${up.percent}%` : '检查更新', enabled: up.state !== 'downloading' && up.state !== 'dev', click: () => { updater.check(); openSettings(); } },
     { label: '打开数据文件夹', click: () => shell.openPath(DATA) },
+    { label: '打开日志文件夹', click: () => shell.openPath(LOG_DIR) },
     { label: '退出', click: () => { app.isQuiting = true; app.quit(); } }
   ]));
 }
@@ -267,6 +351,7 @@ function updateNote(id, patch) {
   if (!n) return null;
   Object.assign(n, patch, { updatedAt: Date.now() });
   if ('remindAt' in patch && !('due' in patch)) n.due = false;
+  if ('remindAt' in patch) n.remindDay = patch.remindAt ? new Date(patch.remindAt).getDate() : null;
   notesChanged();
   return n;
 }
@@ -281,24 +366,29 @@ function cleanupImages() {
   try {
     const used = new Set();
     for (const n of notes) for (const m of (n.html || '').matchAll(/data-img="([^"]+)"/g)) used.add(m[1]);
-    const cutoff = Date.now() - 24 * 3600 * 1000;
+    // 没被用到的图片 31 天后才删：从备份恢复（备份留 30 天）时图片还在
+    const cutoff = Date.now() - 31 * 24 * 3600 * 1000;
     for (const f of fs.readdirSync(IMG_DIR)) {
       const p = path.join(IMG_DIR, f);
       if (!used.has(f) && fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
     }
-  } catch (e) { console.error('cleanup', e); }
+  } catch (e) { log('cleanup', e); }
 }
 
 // ---------- reminders ----------
-function nextOccurrence(t, repeat) {
+function nextOccurrence(t, repeat, day) {
   const d = new Date(t);
   const now = Date.now();
+  const want = day || d.getDate();
   do {
     if (repeat === 'daily') d.setDate(d.getDate() + 1);
     else if (repeat === 'weekdays') { do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6); }
     else if (repeat === 'weekly') d.setDate(d.getDate() + 7);
-    else if (repeat === 'monthly') d.setMonth(d.getMonth() + 1);
-    else return null;
+    else if (repeat === 'monthly') {
+      d.setDate(1); d.setMonth(d.getMonth() + 1);
+      const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+      d.setDate(Math.min(want, last));
+    } else return null;
   } while (d.getTime() <= now);
   return d.getTime();
 }
@@ -315,12 +405,14 @@ function checkReminders() {
     if (!n.remindAt || n.remindAt > now) continue;
     n.due = true;
     n.dueAt = n.remindAt;
-    n.remindAt = n.repeat && n.repeat !== 'none' ? nextOccurrence(n.remindAt, n.repeat) : null;
+    if (n.repeat === 'monthly' && !n.remindDay) n.remindDay = new Date(n.remindAt).getDate();
+    n.remindAt = n.repeat && n.repeat !== 'none' ? nextOccurrence(n.remindAt, n.repeat, n.remindDay) : null;
     changed = true;
     fireReminder(n);
   }
   if (changed) notesChanged();
 }
+const liveNotifs = new Set(); // 留住通知对象：被回收以后在 Windows 上点通知没反应
 function fireReminder(n) {
   send(edgeWin, 'edge:remind', n.id);
   if (n.remindMode === 'glow' || !Notification.isSupported()) return;
@@ -329,8 +421,13 @@ function fireReminder(n) {
     title: `提醒 · ${n.title || '便签'}`, body: text || '到时间了', silent: n.remindMode !== 'loud',
     icon: iconPath, timeoutType: n.remindMode === 'loud' ? 'never' : 'default'
   });
-  notif.on('click', () => send(edgeWin, 'edge:open', n.id));
+  liveNotifs.add(notif);
+  const drop = () => liveNotifs.delete(notif);
+  notif.on('click', () => { drop(); send(edgeWin, 'edge:open', n.id); });
+  notif.on('close', drop);
+  notif.on('failed', (_e, err) => { drop(); log('notification failed', err); });
   notif.show();
+  setTimeout(drop, 24 * 3600 * 1000);
 }
 function htmlToText(html) {
   return (html || '').replace(/<img[^>]*>/g, '[图片]').replace(/<\/(div|p|li)>/g, '\n').replace(/<br\s*\/?>/g, '\n')
@@ -377,7 +474,7 @@ async function exportMarkdown(ids) {
 
 // ---------- IPC ----------
 ipcMain.handle('init', () => ({
-  notes, settings, imgBase: pathToFileURL(IMG_DIR + path.sep).href, dataDir: DATA, platform: process.platform,
+  notes, settings, imgBase: pathToFileURL(IMG_DIR + path.sep).href, dataDir: DATA, logDir: LOG_DIR, platform: process.platform,
   displays: screen.getAllDisplays().map((d, i) => ({ id: d.id, label: `显示器 ${i + 1}（${d.size.width}×${d.size.height}）${d.id === screen.getPrimaryDisplay().id ? ' · 主显示器' : ''}` })),
   version: app.getVersion()
 }));
@@ -426,11 +523,29 @@ ipcMain.handle('open:settings', () => openSettings());
 ipcMain.handle('open:capture', () => openCapture());
 ipcMain.handle('open:dataDir', () => shell.openPath(DATA));
 ipcMain.handle('export:md', (_e, ids) => exportMarkdown(ids));
-ipcMain.handle('backup:now', () => {
-  const f = path.join(BK_DIR, `notes-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
-  writeJSON(f, notes);
-  return f;
+ipcMain.handle('backup:now', () => backupNow('manual'));
+ipcMain.handle('backup:list', () => listBackups().map(b => {
+  const d = readJSON(path.join(BK_DIR, b.file), null);
+  return Object.assign(b, { count: Array.isArray(d) ? d.filter(n => !n.archived).length : null, archived: Array.isArray(d) ? d.filter(n => n.archived).length : null, ok: Array.isArray(d) });
+}));
+// 从备份恢复：先把现在的便签另存一份（恢复前的备份），再整份换成备份里的
+ipcMain.handle('backup:restore', (_e, file) => {
+  const f = path.join(BK_DIR, path.basename(String(file || '')));
+  const d = readJSON(f, null);
+  if (!Array.isArray(d)) return { ok: false, message: '这个备份文件读不出来' };
+  backupNow('before-restore');
+  notes = d;
+  notesChanged();
+  try { writeJSON(NOTES_FILE, notes); } catch (e) { log('restore write', e); }
+  return { ok: true, count: d.length };
 });
+ipcMain.handle('open:logs', () => shell.openPath(LOG_DIR));
+// 便签里的链接：只用系统浏览器打开 http / https / mailto
+ipcMain.handle('open:external', (_e, url) => {
+  try { const u = new URL(String(url)); if (['http:', 'https:', 'mailto:'].includes(u.protocol)) { shell.openExternal(u.href); return true; } } catch { /* ignore */ }
+  return false;
+});
+ipcMain.on('edge:flushed', () => { if (flushWaiter) { flushWaiter(); flushWaiter = null; } });
 ipcMain.handle('capture:save', (_e, text, remindAt) => {
   const t = (text || '').trim();
   if (!t) return null;
@@ -456,6 +571,39 @@ ipcMain.handle('update:check', () => updater.check());
 ipcMain.handle('update:install', () => updater.install());
 ipcMain.handle('win:close', (e) => { const w = BrowserWindow.fromWebContents(e.sender); if (w) w.close(); });
 
+// ---------- 退出前先让编辑中的便签存好 ----------
+let flushWaiter = null;
+function flushEdge(timeout = 1200) {
+  return new Promise((resolve) => {
+    if (!edgeWin || edgeWin.isDestroyed() || edgeWin.webContents.isCrashed()) return resolve();
+    const done = () => { clearTimeout(t); resolve(); };
+    const t = setTimeout(() => { flushWaiter = null; resolve(); }, timeout);
+    flushWaiter = done;
+    send(edgeWin, 'edge:flush');
+  });
+}
+let quitFlushed = false;
+app.on('before-quit', (e) => {
+  app.isQuiting = true;
+  if (quitFlushed) return;
+  e.preventDefault();
+  flushEdge().finally(() => {
+    quitFlushed = true;
+    clearTimeout(saveTimer);
+    try { writeJSON(NOTES_FILE, notes); } catch (err) { log('final save', err); }
+    app.quit();
+  });
+});
+
+// ---------- 安全：不让任何窗口跳转到别的网页或弹出新窗口，链接交给系统浏览器 ----------
+app.on('web-contents-created', (_e, wc) => {
+  wc.setWindowOpenHandler(({ url }) => {
+    try { const u = new URL(url); if (['http:', 'https:', 'mailto:'].includes(u.protocol)) shell.openExternal(u.href); } catch { /* ignore */ }
+    return { action: 'deny' };
+  });
+  wc.on('will-navigate', (ev, url) => { if (!url.startsWith('file://')) ev.preventDefault(); });
+});
+
 // ---------- lifecycle ----------
 app.on('second-instance', () => openManager('notes'));
 app.on('window-all-closed', (e) => { /* keep running in tray */ });
@@ -471,7 +619,17 @@ app.whenReady().then(() => {
   dailyBackup();
   cleanupImages();
   if (!settings.welcomed) openWelcome();
-  updater.init({ enabled: settings.autoUpdate !== false, icon: iconPath, onStatus: (st) => { broadcast('update:status', st); updateTray(); } });
+  updater.init({ enabled: settings.autoUpdate !== false, icon: iconPath, beforeInstall: () => flushEdge(), onStatus: (st) => { broadcast('update:status', st); updateTray(); } });
+  if (recoveredFrom) {
+    log('notes recovered from', recoveredFrom);
+    setTimeout(() => {
+      const msg = recoveredFrom.startsWith('空白')
+        ? '便签文件损坏了，也没有找到能用的备份。坏掉的文件另存为 notes.corrupt-*.json，在数据文件夹里。'
+        : `便签文件损坏了，已经从${recoveredFrom}恢复。坏掉的文件另存为 notes.corrupt-*.json，在数据文件夹里。`;
+      send(edgeWin, 'edge:notice', msg);
+      if (Notification.isSupported()) new Notification({ title: '边缘便签', body: msg, icon: iconPath }).show();
+    }, 2500);
+  }
   checkReminders();
   setInterval(checkReminders, 10 * 1000);
   setInterval(dailyBackup, 3600 * 1000);
@@ -484,5 +642,6 @@ app.whenReady().then(() => {
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   clearTimeout(saveTimer);
-  writeJSON(NOTES_FILE, notes);
+  clearTimeout(settingsTimer);
+  try { writeJSON(NOTES_FILE, notes); writeJSON(SETTINGS_FILE, settings); } catch (e) { log('will-quit save', e); }
 });

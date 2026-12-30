@@ -16,6 +16,7 @@ let drag = null;
 let imgDragging = false;     // image move/resize in progress (see imgedit.js)
 let tabTops = {};            // id -> top px (for panel placement)
 let lastDeleted = null;
+let lastDeckHtml = '', lastStripHtml = '';
 const MAX_TABS = 5;
 
 const body = document.body;
@@ -26,7 +27,7 @@ const menu = $('#menu'), alarmPop = $('#alarmPop');
 const active = () => notes.filter(n => !n.archived).sort((a, b) => a.order - b.order);
 const byId = (id) => notes.find(n => n.id === id);
 const H = () => window.innerHeight;
-const anchorY = () => Math.round(H() * 0.38);
+const anchorY = () => Math.round(H() * Math.min(0.85, Math.max(0.1, Number(settings.stripPos) || 0.38)));
 const S = () => Number(settings.deckScale) || 1;
 
 // ---------------- hit testing / mouse pass-through ----------------
@@ -47,7 +48,7 @@ document.addEventListener('mousemove', (e) => {
   if (drag || imgDragging) return;
   const hit = !!e.target.closest('.hit');
   setOver(hit);
-  if (hit && state === 'rest' && e.target.closest('#strip')) {
+  if (hit && state === 'rest' && (e.target.closest('#strip') || e.target.closest('#edgeHot'))) {
     if (!hoverTimer) hoverTimer = setTimeout(() => { hoverTimer = 0; if (overHit) setState('fan'); }, Number(settings.hoverDelay) || 150);
   }
 });
@@ -88,6 +89,7 @@ function render() {
   body.classList.toggle('chips', settings.deckStyle === 'chips');
   body.style.setProperty('--alpha', String(settings.opacity ?? 0.82));
   body.style.setProperty('--s', String(S()));
+  body.classList.toggle('edgehot', !!settings.edgeHot);
   renderStrip();
   renderDeck();
   if (state === 'open') {
@@ -103,7 +105,8 @@ function renderStrip() {
   const h = Math.max(60, Math.min(200, shown.length * 23 + 18));
   strip.style.height = h + 'px';
   strip.style.top = (anchorY() - h / 2) + 'px';
-  strip.innerHTML = shown.map(n => `<i style="background:rgb(var(--c-${n.color}))"></i>`).join('') || '<i style="background:rgba(255,255,255,.6)"></i>';
+  const html = shown.map(n => `<i style="background:rgb(var(--c-${n.color}))"></i>`).join('') || '<i style="background:rgba(255,255,255,.6)"></i>';
+  if (html !== lastStripHtml) { strip.innerHTML = html; lastStripHtml = html; }
   strip.classList.toggle('glow', list.some(n => n.due));
   strip.setAttribute('aria-label', `${list.length} 张便签，鼠标移入展开`);
 }
@@ -151,7 +154,8 @@ function renderDeck() {
     html += `<button class="tab more hit" data-more="1" style="top:${top}px;z-index:${vis.length + 1};transition-delay:${vis.length * 40}ms" title="全部便签" aria-label="还有 ${list.length - vis.length} 张，打开全部便签">+${list.length - vis.length}</button>`;
     bottom = Math.max(bottom, top + m.moreH);
   }
-  deck.innerHTML = html;
+  // 只有标签真的变了（标题、颜色、顺序、提醒、钉住…）才重画：打字保存时不再整排重建，悬停预览也不会闪
+  if (html !== lastDeckHtml) { deck.innerHTML = html; lastDeckHtml = html; }
   addBtn.style.top = Math.min(H() - 56, bottom + 12) + 'px';
 }
 
@@ -407,7 +411,13 @@ function scheduleSave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flushSave, 500);
 }
+function flushTitle() {
+  if (!titleTimer) return;
+  clearTimeout(titleTimer); titleTimer = 0;
+  if (openId) updateNote(openId, { title: titleEl.value.trim() });
+}
 function flushSave() {
+  flushTitle();
   clearTimeout(saveTimer);
   if (!pendingSave || !openId) { pendingSave = false; return; }
   pendingSave = false;
@@ -423,7 +433,7 @@ titleEl.addEventListener('input', () => {
   const v = titleEl.value;
   gutter.querySelector('.lbl').textContent = v || '无标题';
   clearTimeout(titleTimer);
-  titleTimer = setTimeout(() => updateNote(id, { title: v.trim() }), 400);
+  titleTimer = setTimeout(() => { titleTimer = 0; updateNote(id, { title: v.trim() }); }, 400);
 });
 titleEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); focusEditorEnd(); } });
 
@@ -439,8 +449,10 @@ document.addEventListener('selectionchange', () => {
   }
 });
 function restoreRange() {
-  if (document.activeElement !== editor) editor.focus({ preventScroll: true });
   const s = getSelection();
+  // 编辑框还拿着焦点：当前光标就是对的（按钮都不抢焦点），不要用旧记录覆盖（连按回车时会跳回上一行）
+  if (document.activeElement === editor && s.rangeCount && editor.contains(s.anchorNode)) return;
+  editor.focus({ preventScroll: true });
   if (lastRange && editor.contains(lastRange.startContainer) && editor.contains(lastRange.endContainer)) {
     s.removeAllRanges(); s.addRange(lastRange);
   } else if (!s.rangeCount || !editor.contains(s.anchorNode)) focusEditorEnd();
@@ -596,6 +608,82 @@ editor.addEventListener('mousedown', (e) => {
   }
 });
 
+// ---------------- 快捷输入：行首 [] / - / 1. 加空格；网址自动变链接 ----------------
+const URL_RE = /(https?:\/\/[^\s<>"'，。、）)]+)$/i;
+function makeLink(url) {
+  const a = document.createElement('a');
+  a.href = url; a.textContent = url; a.title = 'Ctrl + 点击用浏览器打开';
+  a.rel = 'noreferrer'; a.target = '_blank';
+  return a;
+}
+editor.addEventListener('input', (e) => {
+  if (e.inputType !== 'insertText' || e.data !== ' ') return;
+  const s = getSelection();
+  if (!s.isCollapsed || !s.rangeCount) return;
+  const b = currentBlock();
+  if (!b || b.nodeType !== 1) return;
+  // 1) 网址后面打空格 → 链接
+  const node = s.anchorNode;
+  if (node && node.nodeType === 3 && !(node.parentElement && node.parentElement.closest('a'))) {
+    const before = node.textContent.slice(0, s.anchorOffset).replace(/\u00a0/g, ' ');
+    const m = before.slice(0, -1).match(URL_RE);
+    if (m && before.endsWith(' ')) {
+      const end = s.anchorOffset - 1, start = end - m[1].length;
+      const r = document.createRange(); r.setStart(node, start); r.setEnd(node, end);
+      r.deleteContents();
+      r.insertNode(makeLink(m[1]));
+      s.collapse(node, Math.min(node.length, 1));
+      scheduleSave();
+      return;
+    }
+  }
+  // 2) 行首标记 → 清单 / 项目符号 / 编号
+  if (b.tagName !== 'DIV' || b.classList.contains('task')) return;
+  const pre = document.createRange();
+  pre.setStart(b, 0); pre.setEnd(s.anchorNode, s.anchorOffset);
+  const t = pre.toString().replace(/\u00a0/g, ' ');
+  let kind = null;
+  if (/^(\[ ?\]|【 ?】) $/.test(t)) kind = 'task';
+  else if (/^\[[xX]\] $/.test(t)) kind = 'done';
+  else if (/^[-*·•] $/.test(t)) kind = 'ul';
+  else if (/^1[.、)] $/.test(t)) kind = 'ol';
+  if (!kind) return;
+  pre.deleteContents();
+  if (!b.textContent && !b.querySelector('br,img')) b.appendChild(document.createElement('br'));
+  if (kind === 'task' || kind === 'done') {
+    setTask(b, true);
+    if (kind === 'done') b.dataset.done = '1';
+    caretAfterCb(b);
+  } else {
+    const r = document.createRange(); r.setStart(b, 0); r.collapse(true);
+    s.removeAllRanges(); s.addRange(r);
+    document.execCommand(kind === 'ul' ? 'insertUnorderedList' : 'insertOrderedList');
+    unwrapList();
+  }
+  scheduleSave();
+  updateBlank();
+});
+// 浏览器把列表放进原来那一行的 <div> 里：拿出来，让列表自己就是一行（按行转清单等操作才对得上）
+function unwrapList() {
+  const s = getSelection();
+  let n = s.anchorNode;
+  while (n && n !== editor && !(n.nodeType === 1 && /^(UL|OL)$/.test(n.tagName))) n = n.parentNode;
+  if (!n || n === editor) return;
+  const p = n.parentNode;
+  if (p && p !== editor && p.parentNode === editor && p.tagName === 'DIV' && p.children.length === 1 && !p.textContent.replace(n.textContent, '').trim()) {
+    const keep = saveSel();
+    p.replaceWith(n);
+    restoreSel(keep);
+  }
+}
+// Ctrl + 点击链接：用系统浏览器打开（普通点击还是移动光标，方便编辑）
+editor.addEventListener('click', (e) => {
+  const a = e.target.closest && e.target.closest('a[href]');
+  if (!a) return;
+  e.preventDefault();
+  if (e.ctrlKey || e.metaKey) window.api.openExternal(a.href);
+});
+
 // ---------------- images ----------------
 async function insertImageFile(file) {
   if (!file || !file.type.startsWith('image/')) return;
@@ -605,6 +693,14 @@ async function insertImageFile(file) {
 }
 function insertImage(name) {
   if (document.activeElement !== editor) focusEditorEnd();
+  // 光标在清单行里：图片另起一行放在这一行下面，不塞进清单行
+  const b = currentBlock();
+  if (b && b.nodeType === 1 && b.classList.contains('task')) {
+    const d = document.createElement('div'); d.appendChild(document.createElement('br'));
+    b.after(d);
+    const r = document.createRange(); r.setStart(d, 0); r.collapse(true);
+    getSelection().removeAllRanges(); getSelection().addRange(r);
+  }
   const html = `<img data-img="${esc(name)}" src="${imgBase + encodeURIComponent(name)}" alt="图片"><div><br></div>`;
   document.execCommand('insertHTML', false, html);
   fixImages(editor, imgBase);
@@ -616,7 +712,20 @@ editor.addEventListener('paste', async (e) => {
   e.preventDefault();
   if (imgs.length) { for (const it of imgs) await insertImageFile(it.getAsFile()); return; }
   const text = e.clipboardData.getData('text/plain');
-  if (text) document.execCommand('insertText', false, text);
+  if (!text) return;
+  if (/^https?:\/\/\S+$/i.test(text.trim())) {
+    const s = getSelection();
+    if (s.rangeCount) {
+      const r = s.getRangeAt(0); r.deleteContents();
+      const a = makeLink(text.trim());
+      r.insertNode(a);
+      const sp = document.createTextNode('\u00a0'); a.after(sp);
+      s.collapse(sp, 1);
+      scheduleSave();
+      return;
+    }
+  }
+  document.execCommand('insertText', false, text);
 });
 editor.addEventListener('dragover', (e) => e.preventDefault());
 editor.addEventListener('drop', async (e) => {
@@ -775,6 +884,19 @@ window.api.on('edge:open', (id) => { openNote(id, { focus: true, external: true,
 window.api.on('edge:remind', (id) => { showCard(id); });
 window.api.on('edge:flash', () => { flash('已记到便签里'); strip.animate([{ transform: 'scaleY(1)' }, { transform: 'scaleY(1.15)' }, { transform: 'scaleY(1)' }], { duration: 400 }); });
 window.api.on('edge:hint', showHint);
+// 退出 / 更新前：把还没存的内容马上存掉，再告诉主进程
+window.api.on('edge:flush', () => { try { flushSave(); } finally { window.api.flushed(); } });
+window.api.on('edge:notice', (msg) => showNotice(msg));
+function showNotice(msg) {
+  const n = $('#notice');
+  n.querySelector('span').textContent = msg;
+  n.style.top = Math.max(12, anchorY() - 60) + 'px';
+  n.classList.add('show');
+}
+$('#notice').addEventListener('click', () => $('#notice').classList.remove('show'));
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === 'n' || e.key === 'N')) { e.preventDefault(); addBtn.click(); }
+});
 window.addEventListener('resize', render);
 
 (async function init() {
